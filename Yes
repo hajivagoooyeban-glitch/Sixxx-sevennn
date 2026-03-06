@@ -1,0 +1,692 @@
+-- ╔══════════════════════════════════════════════════════╗
+-- ║           ☢  THE CHOSEN NUKER  ☢                    ║
+-- ║     Rayfield UI | Build · Paint · Delete · Nuke     ║
+-- ╚══════════════════════════════════════════════════════╝
+-- LocalScript → StarterPlayerScripts
+
+-- ══════════════════════════════════════
+--  RAYFIELD LOADER
+-- ══════════════════════════════════════
+local Rayfield = loadstring(game:HttpGet(
+    "https://sirius.menu/rayfield"
+))()
+
+local Players         = game:GetService("Players")
+local RunService      = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService    = game:GetService("TweenService")
+local Workspace       = game:GetService("Workspace")
+local Lighting        = game:GetService("Lighting")
+local SoundService    = game:GetService("SoundService")
+
+local LocalPlayer = Players.LocalPlayer
+local Mouse       = LocalPlayer:GetMouse()
+local Character   = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+
+-- ══════════════════════════════════════
+--  STATE
+-- ══════════════════════════════════════
+local State = {
+    -- Tool modes
+    ActiveTool    = nil,   -- "build" | "paint" | "delete" | nil
+
+    -- Build settings
+    BuildSize     = Vector3.new(4, 4, 4),
+    BuildColor    = BrickColor.new("Bright red"),
+    BuildMaterial = Enum.Material.SmoothPlastic,
+    BuildAnchored = true,
+    ToxicMode     = false,
+    UnanchoredMode = false,
+
+    -- Paint settings
+    PaintColor    = BrickColor.new("Cyan"),
+    PaintMaterial = Enum.Material.SmoothPlastic,
+
+    -- Nuke settings
+    NukeText      = "☢ NUKED BY THE CHOSEN ONE ☢",
+    NukeTextColor = BrickColor.new("Bright red"),
+
+    -- Aura / delete aura
+    DeleteAura       = false,
+    DeleteAuraRadius = 20,
+    DeleteAuraThread = nil,
+
+    -- Placed parts tracker
+    PlacedParts = {},
+
+    -- Preview ghost
+    PreviewPart = nil,
+}
+
+-- ══════════════════════════════════════
+--  UTILITY
+-- ══════════════════════════════════════
+local function notify(title, text, dur)
+    Rayfield:Notify({ Title = title, Content = text, Duration = dur or 3, Image = "rbxassetid://4483362458" })
+end
+
+local function getRaycastResult()
+    local unitRay = Mouse.UnitRay
+    local params  = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local filterList = {}
+    if Character then table.insert(filterList, Character) end
+    if State.PreviewPart then table.insert(filterList, State.PreviewPart) end
+    params.FilterDescendantsInstances = filterList
+    return Workspace:Raycast(unitRay.Origin, unitRay.Direction * 1000, params)
+end
+
+local function snapToGrid(pos, grid)
+    grid = grid or 4
+    return Vector3.new(
+        math.round(pos.X / grid) * grid,
+        math.round(pos.Y / grid) * grid,
+        math.round(pos.Z / grid) * grid
+    )
+end
+
+-- ══════════════════════════════════════
+--  PREVIEW GHOST
+-- ══════════════════════════════════════
+local function createPreview()
+    if State.PreviewPart then State.PreviewPart:Destroy() end
+    local p = Instance.new("Part")
+    p.Size        = State.BuildSize
+    p.Anchored    = true
+    p.CanCollide  = false
+    p.BrickColor  = State.BuildColor
+    p.Material    = State.BuildMaterial
+    p.Transparency = 0.5
+    p.Name        = "NukerPreview"
+    p.Parent      = Workspace
+    State.PreviewPart = p
+end
+
+local function destroyPreview()
+    if State.PreviewPart then
+        State.PreviewPart:Destroy()
+        State.PreviewPart = nil
+    end
+end
+
+-- ══════════════════════════════════════
+--  TOXIC EFFECT APPLIER
+-- ══════════════════════════════════════
+local function applyToxic(part)
+    part.BrickColor  = BrickColor.new("Slime green")
+    part.Material    = Enum.Material.Neon
+    part.Transparency = 0.15
+
+    -- Acid smoke
+    local smoke = Instance.new("Smoke")
+    smoke.Color     = Color3.fromRGB(100, 200, 50)
+    smoke.Opacity   = 0.4
+    smoke.RiseVelocity = 3
+    smoke.Size      = 2
+    smoke.Parent    = part
+
+    -- Glow
+    local light = Instance.new("PointLight")
+    light.Color      = Color3.fromRGB(80, 255, 40)
+    light.Brightness = 3
+    light.Range      = 16
+    light.Parent     = part
+
+    -- Touch damage tag
+    local tag = Instance.new("StringValue")
+    tag.Name  = "TOXIC"
+    tag.Value = "true"
+    tag.Parent = part
+
+    -- Hurt on touch
+    part.Touched:Connect(function(hit)
+        local hum = hit.Parent:FindFirstChildOfClass("Humanoid")
+        if hum and hit.Parent ~= Character then
+            hum:TakeDamage(5)
+        end
+    end)
+end
+
+-- ══════════════════════════════════════
+--  BUILD TOOL
+-- ══════════════════════════════════════
+local function placePart(position)
+    local part = Instance.new("Part")
+    part.Size     = State.BuildSize
+    part.Anchored = not State.UnanchoredMode
+    part.BrickColor  = State.BuildColor
+    part.Material = State.BuildMaterial
+    part.CFrame   = CFrame.new(snapToGrid(position))
+    part.Name     = "NukerBlock"
+    part.Parent   = Workspace
+
+    if State.ToxicMode then
+        applyToxic(part)
+    end
+
+    table.insert(State.PlacedParts, part)
+    return part
+end
+
+-- ══════════════════════════════════════
+--  PAINT TOOL
+-- ══════════════════════════════════════
+local function paintPart(part)
+    if part and part:IsA("BasePart") and part ~= Workspace.Terrain then
+        part.BrickColor = State.PaintColor
+        part.Material   = State.PaintMaterial
+        if State.ToxicMode then applyToxic(part) end
+    end
+end
+
+-- ══════════════════════════════════════
+--  DELETE TOOL
+-- ══════════════════════════════════════
+local function deletePart(part)
+    if part and part:IsA("BasePart") and part ~= Workspace.Terrain then
+        -- remove from tracker
+        for i, v in ipairs(State.PlacedParts) do
+            if v == part then table.remove(State.PlacedParts, i) break end
+        end
+        part:Destroy()
+    end
+end
+
+-- ══════════════════════════════════════
+--  DELETE ALL CUBES
+-- ══════════════════════════════════════
+local function deleteAllCubes()
+    local count = #State.PlacedParts
+    for _, part in ipairs(State.PlacedParts) do
+        if part and part.Parent then part:Destroy() end
+    end
+    State.PlacedParts = {}
+    notify("🗑 DelCubes", "Deleted " .. count .. " placed blocks.", 3)
+end
+
+-- ══════════════════════════════════════
+--  NUKE SERVER
+-- ══════════════════════════════════════
+local function nukeServer(customText)
+    notify("☢ NUKE", "Initiating server nuke sequence...", 5)
+
+    -- 1. Spam text parts everywhere
+    local function spawnTextPart(position, text)
+        local p = Instance.new("Part")
+        p.Size     = Vector3.new(20, 4, 1)
+        p.Anchored = State.UnanchoredMode == false
+        p.BrickColor = State.NukeTextColor
+        p.Material = Enum.Material.Neon
+        p.CFrame   = CFrame.new(position) * CFrame.Angles(0, math.random(0, 628)/100, 0)
+        p.Name     = "NUKE_TEXT"
+        p.Parent   = Workspace
+
+        -- Billboard text
+        local gui = Instance.new("BillboardGui")
+        gui.Size       = UDim2.new(0, 400, 0, 80)
+        gui.StudsOffset = Vector3.new(0, 2, 0)
+        gui.AlwaysOnTop = true
+        gui.Parent     = p
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size             = UDim2.new(1, 0, 1, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text             = customText or State.NukeText
+        lbl.TextColor3       = Color3.fromRGB(255, 50, 50)
+        lbl.TextScaled       = true
+        lbl.Font             = Enum.Font.GothamBold
+        lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        lbl.TextStrokeTransparency = 0
+        lbl.Parent           = lbl.Parent or gui
+        lbl.Parent           = gui
+
+        -- Neon glow
+        local light = Instance.new("PointLight")
+        light.Color      = Color3.fromRGB(255, 30, 30)
+        light.Brightness = 5
+        light.Range      = 30
+        light.Parent     = p
+
+        if State.UnanchoredMode then
+            p.AssemblyLinearVelocity = Vector3.new(
+                math.random(-20, 20), math.random(10, 50), math.random(-20, 20)
+            )
+        end
+
+        table.insert(State.PlacedParts, p)
+        return p
+    end
+
+    -- Spawn grid of nuke text parts across the map
+    task.spawn(function()
+        for x = -200, 200, 30 do
+            for z = -200, 200, 30 do
+                local y = math.random(5, 80)
+                spawnTextPart(Vector3.new(x, y, z), customText or State.NukeText)
+                task.wait(0.02)
+            end
+        end
+        notify("☢ NUKE", "Server nuked! " .. #State.PlacedParts .. " text parts spawned.", 5)
+    end)
+
+    -- 2. Apocalypse lighting
+    task.spawn(function()
+        local origAmb = Lighting.Ambient
+        local origBrightness = Lighting.Brightness
+        for i = 1, 6 do
+            Lighting.Ambient = Color3.fromRGB(180, 30, 0)
+            Lighting.Brightness = 3
+            task.wait(0.1)
+            Lighting.Ambient = Color3.fromRGB(0, 0, 0)
+            Lighting.Brightness = 0.1
+            task.wait(0.1)
+        end
+        Lighting.Ambient    = Color3.fromRGB(60, 0, 0)
+        Lighting.Brightness = 0.4
+        Lighting.FogColor   = Color3.fromRGB(180, 40, 0)
+        Lighting.FogStart   = 10
+        Lighting.FogEnd     = 200
+    end)
+end
+
+-- ══════════════════════════════════════
+--  FIX (restore lighting/environment)
+-- ══════════════════════════════════════
+local function fixEnvironment()
+    Lighting.Ambient    = Color3.fromRGB(70, 70, 70)
+    Lighting.Brightness = 1
+    Lighting.FogEnd     = 100000
+    Lighting.FogStart   = 0
+    Lighting.FogColor   = Color3.fromRGB(191, 191, 191)
+    notify("✅ Fix", "Environment restored to default.", 3)
+end
+
+-- ══════════════════════════════════════
+--  SLOTS (save/load builds)
+-- ══════════════════════════════════════
+local Slots = {}
+
+local function saveSlot(slotNum)
+    Slots[slotNum] = {}
+    for _, part in ipairs(State.PlacedParts) do
+        if part and part.Parent then
+            table.insert(Slots[slotNum], {
+                CFrame   = part.CFrame,
+                Size     = part.Size,
+                Color    = part.BrickColor,
+                Material = part.Material,
+                Anchored = part.Anchored,
+            })
+        end
+    end
+    notify("💾 Slot " .. slotNum, "Saved " .. #Slots[slotNum] .. " parts.", 3)
+end
+
+local function loadSlot(slotNum)
+    if not Slots[slotNum] or #Slots[slotNum] == 0 then
+        notify("📂 Slot " .. slotNum, "No build saved in this slot.", 3)
+        return
+    end
+    for _, data in ipairs(Slots[slotNum]) do
+        local p = Instance.new("Part")
+        p.CFrame   = data.CFrame
+        p.Size     = data.Size
+        p.BrickColor  = data.Color
+        p.Material = data.Material
+        p.Anchored = data.Anchored
+        p.Name     = "NukerBlock"
+        p.Parent   = Workspace
+        if State.ToxicMode then applyToxic(p) end
+        table.insert(State.PlacedParts, p)
+    end
+    notify("📂 Slot " .. slotNum, "Loaded " .. #Slots[slotNum] .. " parts.", 3)
+end
+
+-- ══════════════════════════════════════
+--  DELETE AURA
+-- ══════════════════════════════════════
+local function startDeleteAura()
+    if State.DeleteAuraThread then return end
+    State.DeleteAuraThread = task.spawn(function()
+        while State.DeleteAura do
+            if Character then
+                local root = Character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    for _, obj in ipairs(Workspace:GetDescendants()) do
+                        if obj:IsA("BasePart") and obj ~= Workspace.Terrain
+                            and not obj:IsDescendantOf(Character)
+                            and (obj.Position - root.Position).Magnitude <= State.DeleteAuraRadius then
+                            -- only delete nuker blocks or named blocks
+                            if obj.Name == "NukerBlock" or obj.Name == "NUKE_TEXT" then
+                                obj:Destroy()
+                            end
+                        end
+                    end
+                end
+            end
+            task.wait(0.3)
+        end
+        State.DeleteAuraThread = nil
+    end)
+end
+
+local function stopDeleteAura()
+    State.DeleteAura = false
+    State.DeleteAuraThread = nil
+end
+
+-- ══════════════════════════════════════
+--  MOUSE / INPUT HANDLING
+-- ══════════════════════════════════════
+RunService.RenderStepped:Connect(function()
+    if State.ActiveTool == "build" and State.PreviewPart then
+        local result = getRaycastResult()
+        if result then
+            local snapped = snapToGrid(result.Position + result.Normal * (State.BuildSize.Y / 2))
+            State.PreviewPart.CFrame = CFrame.new(snapped)
+            State.PreviewPart.Transparency = 0.5
+        else
+            State.PreviewPart.Transparency = 0.85
+        end
+    end
+end)
+
+Mouse.Button1Down:Connect(function()
+    local result = getRaycastResult()
+    if not result then return end
+
+    if State.ActiveTool == "build" then
+        local snapped = snapToGrid(result.Position + result.Normal * (State.BuildSize.Y / 2))
+        placePart(snapped)
+    elseif State.ActiveTool == "paint" then
+        paintPart(result.Instance)
+    elseif State.ActiveTool == "delete" then
+        deletePart(result.Instance)
+    end
+end)
+
+-- ══════════════════════════════════════
+--  RAYFIELD WINDOW
+-- ══════════════════════════════════════
+local Window = Rayfield:CreateWindow({
+    Name             = "☢ THE CHOSEN NUKER",
+    Icon             = 0,
+    LoadingTitle     = "☢ CHOSEN NUKER",
+    LoadingSubtitle  = "by The Chosen One",
+    Theme            = "Default",
+    DisableRayfieldPrompts = false,
+    DisableBuildWarnings   = false,
+    ConfigurationSaving = { Enabled = false },
+    KeySystem = false,
+})
+
+-- ══════════════════════════════════════
+--  TAB: 🔨 TOOLS
+-- ══════════════════════════════════════
+local ToolsTab = Window:CreateTab("🔨 Tools", 4483362458)
+
+ToolsTab:CreateSection("Active Tool")
+
+ToolsTab:CreateButton({
+    Name = "🟩 Build Tool",
+    Callback = function()
+        State.ActiveTool = "build"
+        createPreview()
+        notify("🟩 Build", "Build tool active — click to place blocks.", 2)
+    end
+})
+
+ToolsTab:CreateButton({
+    Name = "🎨 Paint Tool",
+    Callback = function()
+        State.ActiveTool = "paint"
+        destroyPreview()
+        notify("🎨 Paint", "Paint tool active — click a block to recolor.", 2)
+    end
+})
+
+ToolsTab:CreateButton({
+    Name = "🗑 Delete Tool",
+    Callback = function()
+        State.ActiveTool = "delete"
+        destroyPreview()
+        notify("🗑 Delete", "Delete tool active — click a block to remove.", 2)
+    end
+})
+
+ToolsTab:CreateButton({
+    Name = "✋ Deselect Tool",
+    Callback = function()
+        State.ActiveTool = nil
+        destroyPreview()
+        notify("✋ Deselect", "No tool selected.", 2)
+    end
+})
+
+ToolsTab:CreateSection("Build Settings")
+
+ToolsTab:CreateDropdown({
+    Name    = "Block Color",
+    Options = {
+        "Bright red", "Bright blue", "Bright green", "Bright yellow",
+        "Black", "White", "Hot pink", "Cyan", "Slime green",
+        "Neon orange", "Magenta", "Toothpaste",
+    },
+    CurrentOption = {"Bright red"},
+    MultipleOptions = false,
+    Callback = function(opt)
+        State.BuildColor = BrickColor.new(opt[1])
+        if State.PreviewPart then State.PreviewPart.BrickColor = State.BuildColor end
+    end
+})
+
+ToolsTab:CreateDropdown({
+    Name    = "Block Material",
+    Options = { "SmoothPlastic", "Neon", "Glass", "Metal", "Wood", "Concrete", "Ice", "DiamondPlate", "Foil" },
+    CurrentOption = {"SmoothPlastic"},
+    MultipleOptions = false,
+    Callback = function(opt)
+        State.BuildMaterial = Enum.Material[opt[1]]
+        if State.PreviewPart then State.PreviewPart.Material = State.BuildMaterial end
+    end
+})
+
+ToolsTab:CreateSlider({
+    Name    = "Block Size",
+    Range   = {1, 20},
+    Increment = 1,
+    CurrentValue = 4,
+    Flag    = "BlockSize",
+    Callback = function(val)
+        State.BuildSize = Vector3.new(val, val, val)
+        if State.PreviewPart then State.PreviewPart.Size = State.BuildSize end
+    end
+})
+
+ToolsTab:CreateToggle({
+    Name  = "☣ Toxic Blocks",
+    CurrentValue = false,
+    Flag  = "ToxicBlocks",
+    Callback = function(val)
+        State.ToxicMode = val
+        notify(val and "☣ Toxic ON" or "Toxic OFF", val and "New blocks will be toxic & deal damage." or "Toxic mode disabled.", 2)
+    end
+})
+
+ToolsTab:CreateToggle({
+    Name  = "💨 Unanchored Blocks",
+    CurrentValue = false,
+    Flag  = "UnanchoredBlocks",
+    Callback = function(val)
+        State.UnanchoredMode = val
+        notify(val and "💨 Unanchored ON" or "Anchored ON", val and "Blocks will fall with physics." or "Blocks will be anchored.", 2)
+    end
+})
+
+ToolsTab:CreateSection("Paint Settings")
+
+ToolsTab:CreateDropdown({
+    Name    = "Paint Color",
+    Options = {
+        "Bright red", "Bright blue", "Bright green", "Bright yellow",
+        "Black", "White", "Hot pink", "Cyan", "Slime green",
+        "Neon orange", "Magenta", "Toothpaste",
+    },
+    CurrentOption = {"Cyan"},
+    MultipleOptions = false,
+    Callback = function(opt)
+        State.PaintColor = BrickColor.new(opt[1])
+    end
+})
+
+ToolsTab:CreateDropdown({
+    Name    = "Paint Material",
+    Options = { "SmoothPlastic", "Neon", "Glass", "Metal", "Wood", "Concrete", "Ice", "DiamondPlate", "Foil" },
+    CurrentOption = {"SmoothPlastic"},
+    MultipleOptions = false,
+    Callback = function(opt)
+        State.PaintMaterial = Enum.Material[opt[1]]
+    end
+})
+
+-- ══════════════════════════════════════
+--  TAB: ☢ NUKE
+-- ══════════════════════════════════════
+local NukeTab = Window:CreateTab("☢ Nuke", 4483362458)
+
+NukeTab:CreateSection("Nuke Server")
+
+local nukeInputText = State.NukeText
+
+NukeTab:CreateInput({
+    Name        = "Nuke Text",
+    Placeholder = "Enter nuke message...",
+    RemoveTextAfterFocusLost = false,
+    Callback = function(val)
+        if val ~= "" then
+            nukeInputText = val
+            State.NukeText = val
+        end
+    end
+})
+
+NukeTab:CreateDropdown({
+    Name    = "Text Color",
+    Options = { "Bright red", "Neon orange", "Magenta", "Cyan", "White", "Slime green", "Hot pink" },
+    CurrentOption = {"Bright red"},
+    MultipleOptions = false,
+    Callback = function(opt)
+        State.NukeTextColor = BrickColor.new(opt[1])
+    end
+})
+
+NukeTab:CreateButton({
+    Name = "☢ NUKE SERVER",
+    Callback = function()
+        nukeServer(nukeInputText)
+    end
+})
+
+NukeTab:CreateSection("Cleanup")
+
+NukeTab:CreateButton({
+    Name = "🗑 DelCubes All",
+    Callback = function()
+        deleteAllCubes()
+    end
+})
+
+NukeTab:CreateButton({
+    Name = "✅ Fix (Restore Environment)",
+    Callback = function()
+        fixEnvironment()
+    end
+})
+
+-- ══════════════════════════════════════
+--  TAB: 💾 SLOTS
+-- ══════════════════════════════════════
+local SlotsTab = Window:CreateTab("💾 Slots", 4483362458)
+
+SlotsTab:CreateSection("Save Build Slots")
+
+for i = 1, 5 do
+    SlotsTab:CreateButton({
+        Name = "💾 Save to Slot " .. i,
+        Callback = function()
+            saveSlot(i)
+        end
+    })
+end
+
+SlotsTab:CreateSection("Load Build Slots")
+
+for i = 1, 5 do
+    SlotsTab:CreateButton({
+        Name = "📂 Load Slot " .. i,
+        Callback = function()
+            loadSlot(i)
+        end
+    })
+end
+
+-- ══════════════════════════════════════
+--  TAB: 🌀 DELETE AURA
+-- ══════════════════════════════════════
+local AuraTab = Window:CreateTab("🌀 Delete Aura", 4483362458)
+
+AuraTab:CreateSection("Aura Settings")
+
+AuraTab:CreateToggle({
+    Name  = "🌀 Delete Aura (Auto-delete nearby nuker blocks)",
+    CurrentValue = false,
+    Flag  = "DeleteAura",
+    Callback = function(val)
+        State.DeleteAura = val
+        if val then
+            startDeleteAura()
+            notify("🌀 Aura ON", "Deleting nearby NukerBlocks within " .. State.DeleteAuraRadius .. " studs.", 3)
+        else
+            stopDeleteAura()
+            notify("🌀 Aura OFF", "Delete aura disabled.", 2)
+        end
+    end
+})
+
+AuraTab:CreateSlider({
+    Name     = "Aura Radius",
+    Range    = {5, 100},
+    Increment = 5,
+    CurrentValue = 20,
+    Flag     = "AuraRadius",
+    Callback = function(val)
+        State.DeleteAuraRadius = val
+    end
+})
+
+AuraTab:CreateSection("Manual Aura Pulse")
+
+AuraTab:CreateButton({
+    Name = "💥 Pulse Delete Aura NOW",
+    Callback = function()
+        local root = Character and Character:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        local count = 0
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            if obj:IsA("BasePart") and obj ~= Workspace.Terrain
+                and not obj:IsDescendantOf(Character)
+                and (obj.Position - root.Position).Magnitude <= State.DeleteAuraRadius
+                and (obj.Name == "NukerBlock" or obj.Name == "NUKE_TEXT") then
+                obj:Destroy()
+                count += 1
+            end
+        end
+        notify("💥 Pulse", "Deleted " .. count .. " blocks in range.", 3)
+    end
+})
+
+-- ══════════════════════════════════════
+--  RAYFIELD INIT NOTIFY
+-- ══════════════════════════════════════
+task.wait(1)
+notify("☢ CHOSEN NUKER", "Loaded! Use the tabs to build, paint, delete or nuke.", 5)
